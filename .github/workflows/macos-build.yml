@@ -25,6 +25,7 @@ on:
           - macos-15-intel
           - macos-15
           - macos-26
+          - xcode-27
 
 permissions:
   contents: read
