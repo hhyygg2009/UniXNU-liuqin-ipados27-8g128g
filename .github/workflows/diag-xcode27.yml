@@ -1,0 +1,22 @@
+name: diag xcode-27
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: xcode-27
+    steps:
+      - name: Report runner state
+        run: |
+          set -x
+          uname -a
+          echo "workspace=$GITHUB_WORKSPACE"
+          ls -ld "$GITHUB_WORKSPACE" || true
+          ls -d /Applications/Xcode* 2>&1 || true
+          command -v bash || true
+          /bin/bash --version 2>&1 | head -2 || true
+          xcode-select -p 2>&1 || true
+          xcodebuild -version 2>&1 || true
+          xcrun --sdk iphoneos --show-sdk-version 2>&1 || true
+          xcrun clang --version 2>&1 | head -2 || true
