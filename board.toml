@@ -193,6 +193,8 @@ dram_size = "0x80000000"
 skip_setup_tool = "scripts/seed-data-skip-setup.py"
 panic_screen = false
 kernel_args = [
+  "-v",
+  "vc-text=1",
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
