@@ -52,8 +52,10 @@ jobs:
     steps:
       - name: Select newest Xcode 26 SDK & free disk space
         run: |
-          if ls -d /Applications/Xcode_26*.app >/dev/null 2>&1 || ls -d /Applications/Xcode-26*.app >/dev/null 2>&1; then
-            XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer /Applications/Xcode-26*.app/Contents/Developer 2>/dev/null | sort -V | tail -1)
+          if ls -d /Applications/Xcode_26*.app >/dev/null 2>&1; then
+            XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer | sort -V | tail -1)
+          elif ls -d /Applications/Xcode-26*.app >/dev/null 2>&1; then
+            XCODE_DIR=$(ls -d /Applications/Xcode-26*.app/Contents/Developer | sort -V | tail -1)
           else
             XCODE_DIR=$(xcode-select -p)
           fi
