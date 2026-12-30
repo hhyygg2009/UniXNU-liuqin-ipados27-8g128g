@@ -92,7 +92,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: 8542980d02b4d2cc5c32ee3542de1760b2562aac
+          ref: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
           submodules: recursive
           path: UniXNU
           persist-credentials: false
