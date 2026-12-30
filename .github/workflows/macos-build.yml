@@ -105,9 +105,9 @@ jobs:
             echo "Applying $(basename "$patch")"
             git apply "$patch"
           done
-          for patch in "${{ github.workspace }}/device/patches/adrenometal/"*.patch; do
-            echo "Applying AdrenoMetal $(basename "$patch")"
-            git -C drivers/AdrenoMetal apply "$patch"
+          for patch in "${{ github.workspace }}/device/patches/nativemetal/"*.patch; do
+            echo "Applying NativeMetal $(basename "$patch")"
+            git -C drivers/NativeMetal apply "$patch"
           done
 
       - name: Check out UniXNU/uefi-sheng
@@ -166,7 +166,7 @@ jobs:
             UniXNU/build/liuqin-runtime-cache/gpuaddon.bin
             UniXNU/build/liuqin-runtime-cache/owner-trust.bundle
             UniXNU/build/liuqin-runtime-cache/appsync-signer
-          key: liuqin-runtime-m53-24A446-${{ hashFiles('device/patches/adrenometal/*.patch', 'device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch') }}
+          key: liuqin-runtime-nm1-24A446-${{ hashFiles('device/patches/nativemetal/*.patch', 'device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch') }}
 
       - name: Restore cached AppleAuthStore deps (MbedTLS, Unicorn, AOSKit, FP engines)
         id: aas-cache
@@ -386,7 +386,7 @@ jobs:
             UniXNU/build/liuqin-runtime-cache/gpuaddon.bin
             UniXNU/build/liuqin-runtime-cache/owner-trust.bundle
             UniXNU/build/liuqin-runtime-cache/appsync-signer
-          key: liuqin-runtime-m53-24A446-${{ hashFiles('device/patches/adrenometal/*.patch', 'device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch') }}
+          key: liuqin-runtime-nm1-24A446-${{ hashFiles('device/patches/nativemetal/*.patch', 'device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch') }}
 
       - name: Save AppleAuthStore deps cache
         if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.aas-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
