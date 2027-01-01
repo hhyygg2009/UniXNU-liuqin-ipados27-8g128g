@@ -1,0 +1,54 @@
+name: Republish boot img as release asset
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run id that produced liuqin-ipados27-bootimg"
+        required: true
+        type: string
+      asset_name:
+        description: "Release asset base name (no extension)"
+        required: true
+        type: string
+      release_tag:
+        description: "GitHub release tag"
+        required: true
+        default: "doc97-2bf0fcc"
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  republish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact from source run
+        uses: actions/download-artifact@v4
+        with:
+          name: liuqin-ipados27-bootimg
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: artifact
+
+      - name: Upload boot.img to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          ASSET_NAME: ${{ inputs.asset_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          BOOT=$(find artifact -name boot.img | head -1)
+          test -n "$BOOT"
+          cp "$BOOT" "${ASSET_NAME}.img"
+          sha256sum "${ASSET_NAME}.img" > "${ASSET_NAME}.sha256"
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              --title "d97 UniXNU boot images (2bf0fcc)" \
+              --notes "Boot images republished from GitHub Actions artifacts for local download."
+          fi
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+            "${ASSET_NAME}.img" "${ASSET_NAME}.sha256" --clobber
