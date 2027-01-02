@@ -13,13 +13,15 @@ kit = "sheng"
 # Measured on this 8 GB + 128 GB Xiaomi Pad 6 Pro (liuqin) from stock LUN 0 GPT
 # and `fastboot getvar all`:
 #   logical-block-size = 4096
-#   partition-size:userdata = 0x1A72DFB000 bytes = 113,596,411,904 bytes
-#     = 0x1A72DFB (27,733,499) 4 KiB sectors = 105.795 GiB
+#   partition-size:userdata = 0x1A72DF9000 bytes = 113,596,403,712 bytes
+#     = 0x1A72DF9 (27,733,497) 4 KiB sectors = 105.795 GiB
 #   first_lba = 0x2A1600 (2,758,144), same across 128/256/512 GB SKUs.
-#   last_lba  = 0x2A1600 + 0x1A72DFB - 1 = 0x1D143FA (30,491,642)
+#   last_lba  = 0x2A1600 + 0x1A72DF9 - 1 = 0x1D143F8 (30,491,640)
+# This unit reports partition-size 0x1A72DF9000, two sectors smaller than
+# the document97 default (0x1A72DFB000 / 30,491,642).
 # (For 256 GB SKU use last_lba = 61731834; for 512 GB SKU use last_lba = 124212218.)
 first_lba = 2758144
-last_lba = 30491642
+last_lba = 30491640
 lba_bytes = 4096
 
 [components]
