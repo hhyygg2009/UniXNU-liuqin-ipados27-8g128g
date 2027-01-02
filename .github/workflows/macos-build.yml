@@ -3,12 +3,17 @@ name: macOS iPadOS 27 Build (liuqin)
 # Builds the official arm64e iPadOS 27.0.1 (24A446) MH_FILESET prelinked XNU
 # kernel (Apple Clang + LTO), UniXNU EFI package, liuqinPkg UEFI firmware
 # (with v4 vendor_ramdisk FAT scanner), payload, and boot.img on macos-26.
+#
+# This workflow is a line-by-line port of codemagic.yaml (the pipeline
+# document97 validates). Keep the two in sync: Xcode 26.6, UniXNU 114d5fa7,
+# runtime-nm5 cache, VfrCompile .NOTPARALLEL, Data seed UUID binding, the same
+# host tools and the same artifacts (boot.img + kernel/payload json + logs).
 
 on:
   workflow_dispatch:
     inputs:
       steps:
-        description: "Build scope: full (kernel + firmware + payload + boot.img) or kernel"
+        description: "Build scope: full (same as codemagic.yaml) or kernel"
         required: false
         default: "full"
         type: choice
@@ -16,13 +21,13 @@ on:
           - full
           - kernel
       runner:
-        description: "GitHub-hosted macOS arm64 runner (macos-15 has capacity; macos-26 has Xcode 26.6 but was capacity-constrained)"
+        description: "GitHub-hosted macOS arm64 runner (macos-26 has Xcode 26.6, matching codemagic.yaml)"
         required: false
-        default: "macos-15"
+        default: "macos-26"
         type: choice
         options:
-          - macos-15
           - macos-26
+          - macos-15
           - xcode-27
 
 permissions:
@@ -43,27 +48,46 @@ defaults:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
       UNIXNU_UEFI: ${{ github.workspace }}/uefi-sheng
+      UNIXNU_CACHE: ${{ github.workspace }}/UniXNU/build/unixnu-cache
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - name: Select newest Xcode 26 SDK & free disk space
+      - name: Select Xcode 26.6 & free disk space
         run: |
-          if ls -d /Applications/Xcode_26*.app >/dev/null 2>&1; then
-            XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer | sort -V | tail -1)
-          elif ls -d /Applications/Xcode-26*.app >/dev/null 2>&1; then
-            XCODE_DIR=$(ls -d /Applications/Xcode-26*.app/Contents/Developer | sort -V | tail -1)
-          else
-            XCODE_DIR=$(xcode-select -p)
+          set -euo pipefail
+          # codemagic.yaml pins `xcode: 26.6`; refuse to build with 26.3 (its
+          # kernel prelink mapping panics in fileset with unmapped functions).
+          XCODE_DIR=""
+          for candidate in /Applications/Xcode_26.6.app /Applications/Xcode-26.6.app /Applications/Xcode.app; do
+            if [ -d "$candidate/Contents/Developer" ]; then
+              v=$(DEVELOPER_DIR="$candidate/Contents/Developer" xcodebuild -version 2>/dev/null | head -1 || true)
+              if [[ "$v" == "Xcode 26.6"* ]]; then XCODE_DIR="$candidate/Contents/Developer"; break; fi
+            fi
+          done
+          if [ -z "$XCODE_DIR" ]; then
+            for app in /Applications/Xcode*.app; do
+              [ -d "$app/Contents/Developer" ] || continue
+              v=$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version 2>/dev/null | head -1 || true)
+              if [[ "$v" == "Xcode 26.6"* ]]; then XCODE_DIR="$app/Contents/Developer"; break; fi
+            done
+          fi
+          if [ -z "$XCODE_DIR" ]; then
+            echo "::error::Xcode 26.6 not found (codemagic.yaml pins xcode: 26.6). Installed:"
+            for app in /Applications/Xcode*.app; do
+              [ -d "$app/Contents/Developer" ] || continue
+              echo "  $app: $(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version 2>/dev/null | head -1 || true)"
+            done
+            exit 1
           fi
           echo "DEVELOPER_DIR=$XCODE_DIR" >> "$GITHUB_ENV"
           echo "Using DEVELOPER_DIR=$XCODE_DIR"
           DEVELOPER_DIR="$XCODE_DIR" xcodebuild -version
-          DEVELOPER_DIR="$XCODE_DIR" xcrun --sdk iphoneos --show-sdk-version
-          DEVELOPER_DIR="$XCODE_DIR" xcrun clang --version
+          DEVELOPER_DIR="$XCODE_DIR" xcrun --sdk iphoneos --show-sdk-version || true
+          DEVELOPER_DIR="$XCODE_DIR" xcrun clang --version | head -2 || true
           df -h "$GITHUB_WORKSPACE"
           SELECTED_APP=$(dirname "$(dirname "$XCODE_DIR")")
           for app in /Applications/Xcode*.app; do
@@ -86,7 +110,7 @@ jobs:
         run: |
           rm -rf UniXNU-sm8475-common
           cp -R device/soc/sm8475 UniXNU-sm8475-common
-          ls -la UniXNU-sm8475-common
+          ls -ld UniXNU-sm8475-common
 
       - name: Check out UniXNU/UniXNU
         uses: actions/checkout@v4
@@ -97,7 +121,7 @@ jobs:
           path: UniXNU
           persist-credentials: false
 
-      - name: Apply device-side UniXNU patches (v4 initrd FAT scanner & nm fix)
+      - name: Apply device-side UniXNU & NativeMetal patches
         working-directory: UniXNU
         run: |
           shopt -s nullglob
@@ -119,7 +143,7 @@ jobs:
           path: uefi-sheng
           persist-credentials: false
 
-      - name: Initialize uefi-sheng submodules (excluding Binaries)
+      - name: Initialize uefi-sheng submodules (same five as codemagic.yaml)
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
         working-directory: uefi-sheng
         run: |
@@ -139,16 +163,47 @@ jobs:
           UNIXNU_DEVICE="$GITHUB_WORKSPACE/device" \
           python3 device/scripts/prepare-uefi-overlay.py
 
+      - name: Restore cached Turnip/Metal/AppSync runtime (runtime-nm5)
+        id: runtime-cache
+        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/build/unixnu-cache/runtime-nm5
+          key: liuqin-runtime-nm5-24A446-${{ hashFiles('device/patches/nativemetal/*.patch', 'device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch') }}
+
+      - name: Restore cached AppleAuthStore deps (MbedTLS, Unicorn, AOSKit, FP engines)
+        id: aas-cache
+        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/build/unixnu-cache/anisetted-deps
+          key: liuqin-aas-deps-v1-${{ hashFiles('device/apple-auth-store/sapd/scripts/build-sapd.py', 'device/apple-auth-store/scripts/build-anisetted.py') }}
+          restore-keys: |
+            liuqin-aas-deps-v1-
+
+      - name: Restore cached Data seed (v2, 80g)
+        id: data-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/build/unixnu-cache/data-seed-v2-80g
+          # r2: this layout also caches liuqin-data.dbr.json next to the seed,
+          # matching $CACHE_ROOT/data-seed-v2-80g in codemagic.yaml.
+          key: liuqin-data-seed-v2-80g-24A446-r2
+          restore-keys: |
+            liuqin-data-seed-v2-80g-24A446
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Install host tools
+      - name: Install host tools (same set as codemagic.yaml)
         run: |
-          brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw ninja
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          brew tap blacktop/tap || true
+          brew trust blacktop/tap || true
+          brew install python@3.13 llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw ninja
+          for d in "$(brew --prefix python@3.13)/libexec/bin" "$(brew --prefix llvm)/bin" "$(brew --prefix lld)/bin" "$(brew --prefix bison)/bin"; do
+            echo "$d" >> "$GITHUB_PATH"
+          done
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
@@ -157,28 +212,7 @@ jobs:
             brew install cmake
           fi
 
-      - name: Restore cached Turnip/Metal/AppSync runtime
-        id: runtime-cache
-        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            UniXNU/build/liuqin-runtime-cache/gpuaddon.bin
-            UniXNU/build/liuqin-runtime-cache/owner-trust.bundle
-            UniXNU/build/liuqin-runtime-cache/appsync-signer
-          key: liuqin-runtime-nm5-24A446-${{ hashFiles('device/patches/nativemetal/*.patch', 'device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch') }}
-
-      - name: Restore cached AppleAuthStore deps (MbedTLS, Unicorn, AOSKit, FP engines)
-        id: aas-cache
-        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
-        uses: actions/cache/restore@v4
-        with:
-          path: UniXNU/build/liuqin-runtime-cache/anisetted-deps
-          key: liuqin-aas-deps-v1-${{ hashFiles('device/apple-auth-store/sapd/scripts/build-sapd.py', 'device/apple-auth-store/scripts/build-anisetted.py') }}
-          restore-keys: |
-            liuqin-aas-deps-v1-
-
-      - name: Install Rust 1.98.0 + rust-src (for AdrenoMetal bridge)
+      - name: Install Rust 1.98.0 + rust-src (for AdrenoMetal bridge, if runtime cache missed)
         if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.runtime-cache.outputs.cache-hit != 'true' }}
         run: |
           if ! command -v rustup >/dev/null; then
@@ -186,53 +220,49 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           rustup run 1.98.0 rustc --version
 
       - name: Report toolchain
         run: |
           sw_vers
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          xcode-select -p
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
           python3 --version
+          command -v ipsw || true
           df -h "$GITHUB_WORKSPACE"
 
-      - name: Resolve configuration and fetch sources
+      - name: Resolve configuration, prepare Data seed & bind UUID
         id: status
         working-directory: UniXNU
         run: |
+          set -eo pipefail
           ./unixnu defconfig liuqin_ipados27_defconfig -D ../device
           ./unixnu fetch -D ../device
-          ./unixnu status --json -D ../device | tee "$RUNNER_TEMP/status.json"
-
-      - name: Restore cached Data seed
-        id: data-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: UniXNU/build/liuqin-data.dbr
-          # Keyed by the seed's size: the 128 GB unit's userdata is 105.795 GiB, so the
-          # Data container is built at 80 GiB (leaving room for OS/SystemOS/Cryptex +
-          # 1 GiB log reserve) and must not reuse 200g/440g cache entries.
-          key: liuqin-data-seed-v2-80g-24A446
-
-      - name: Prepare Data seed (--skip-setup)
-        id: data
-        working-directory: UniXNU
-        run: |
-          if [ ! -f build/liuqin-data.dbr ]; then
-            os_image=$(./unixnu ipsw fetch OS -D ../device | tail -1)
-            python3 ../device/scripts/build-liuqin-data-seed.py \
-              --unixnu . --os-image "$os_image" \
-              --output build/liuqin-data.dbr --gib 80 --build 24A446 --skip-setup
-          else
+          ./unixnu status --json -D ../device > "$RUNNER_TEMP/status.json" || true
+          SEED_DIR="$UNIXNU_CACHE/data-seed-v2-80g"
+          mkdir -p build "$SEED_DIR"
+          if [ -f "$SEED_DIR/liuqin-data.dbr" ] && [ -f "$SEED_DIR/liuqin-data.dbr.json" ]; then
+            echo "CACHE HIT: reusing 80 GiB Data seed"
+            cp "$SEED_DIR/liuqin-data.dbr" build/liuqin-data.dbr
+            cp "$SEED_DIR/liuqin-data.dbr.json" build/liuqin-data.dbr.json
+          elif [ -f "$SEED_DIR/liuqin-data.dbr" ]; then
+            echo "CACHE HIT: reusing 80 GiB Data seed (regenerating metadata)"
+            cp "$SEED_DIR/liuqin-data.dbr" build/liuqin-data.dbr
             python3 ../device/scripts/build-liuqin-data-seed.py \
               --unixnu . --output build/liuqin-data.dbr --gib 80 --build 24A446 \
               --skip-setup --if-missing
+            cp build/liuqin-data.dbr build/liuqin-data.dbr.json "$SEED_DIR/"
+          else
+            os_image=$(./unixnu ipsw fetch OS -D ../device | tail -1)
+            test -f "$os_image" || { echo "os_image missing: '$os_image'"; exit 1; }
+            python3 ../device/scripts/build-liuqin-data-seed.py \
+              --unixnu . --os-image "$os_image" \
+              --output build/liuqin-data.dbr --gib 80 --build 24A446 --skip-setup
+            cp build/liuqin-data.dbr build/liuqin-data.dbr.json "$SEED_DIR/"
           fi
-
-      - name: Bind Data volume UUID to kernel defconfig
-        working-directory: UniXNU
-        run: |
           python3 - <<'PY'
           import json, re
           from pathlib import Path
@@ -252,29 +282,22 @@ jobs:
           ./unixnu defconfig liuqin_ipados27_defconfig -D ../device
 
       - name: Save Data seed cache
-        if: steps.data-cache.outputs.cache-hit != 'true' && steps.data.outcome == 'success'
+        if: ${{ steps.data-cache.outputs.cache-hit != 'true' && steps.status.outcome == 'success' }}
         uses: actions/cache/save@v4
         with:
-          path: UniXNU/build/liuqin-data.dbr
-          key: liuqin-data-seed-v2-80g-24A446
+          path: UniXNU/build/unixnu-cache/data-seed-v2-80g
+          key: liuqin-data-seed-v2-80g-24A446-r2
 
-      - name: Build liuqin.dtb
-        id: dtb
-        working-directory: device
-        run: python3 scripts/build-liuqin-dtb.py
-
-      - name: Fetch Ath12kWifi shared ABI & Linux v7.0.14 ath11k/MHI/QMI sources
-        id: wifi-src
+      - name: Build DTB, fetch Wi-Fi sources & build arm64e kernel/prelink
+        id: kernel
         run: |
-          # Pinned: UniXNU/Ath12kWifi is a moving ABI that this board's
-          # drivers/LiuqinWifi/LiuqinWifiPlatform.cpp implements against by struct
-          # layout. 61c3fac122cc (2026-11-27) is the commit the board's verified
-          # Build 73/91 images were built from; a42666a (2026-12-07) added
-          # nw_board.pci_mrrs, which turns this board's 10-field initializer into a
-          # -Werror,-Wmissing-field-initializers error. Move this pin only together
-          # with the matching initializer change in LiuqinWifiPlatform.cpp.
+          set -eo pipefail
+          cd "$GITHUB_WORKSPACE/device"
+          python3 scripts/build-liuqin-dtb.py
+          cd "$GITHUB_WORKSPACE"
+          rm -rf ath12k-shared linux-ath11k
           git init --quiet ath12k-shared
-          git -C ath12k-shared remote add origin https://github.com/UniXNU/Ath12kWifi.git
+          git -C ath12k-shared remote add origin "https://github.com/UniXNU/Ath12kWifi.git"
           git -C ath12k-shared fetch --quiet --depth 1 origin 61c3fac122ccfdc54c4adc70eae93c545918928c
           git -C ath12k-shared checkout --quiet FETCH_HEAD
           git clone --depth 1 --branch v7.0.14 --filter=blob:none --sparse https://github.com/gregkh/linux.git linux-ath11k
@@ -288,47 +311,57 @@ jobs:
             include/kunit \
             include/crypto \
             lib
-
-      - name: Build arm64e iPadOS 27 kernel & MH_FILESET prelink
-        id: kernel
-        working-directory: UniXNU
-        env:
-          LIUQIN_ATH12K_SHARED: ${{ github.workspace }}/ath12k-shared
-          LIUQIN_LINUX_ATH11K: ${{ github.workspace }}/linux-ath11k
-        run: |
+          cd "$GITHUB_WORKSPACE/UniXNU"
+          # GitHub-only fallback: older Xcode clang lacks __ARM_ARCH_8_2__; harmless
+          # on Xcode 26.6 (count=1), where codemagic.yaml builds without it.
           CNT=$(echo | xcrun --sdk iphoneos clang -arch arm64e -dM -E -x c /dev/null | grep -c '__ARM_ARCH_8_2__' || true)
           echo "clang arm64e __ARM_ARCH_8_2__ count: $CNT"
           if [ "$CNT" = "0" ]; then
             export XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1"
             echo "XNU_EXTRA_CFLAGS=$XNU_EXTRA_CFLAGS"
           fi
-          ./unixnu build kernel -D ../device
-
-      - name: Prelink mapping summary
-        if: always() && steps.kernel.outcome != 'skipped'
-        working-directory: UniXNU
-        run: |
-          LOG=$(find out/liuqin -name prelink.log | head -1)
+          if ! LIUQIN_ATH12K_SHARED="$GITHUB_WORKSPACE/ath12k-shared" \
+            LIUQIN_LINUX_ATH11K="$GITHUB_WORKSPACE/linux-ath11k" \
+            ./unixnu build kernel -D ../device; then
+            echo "=== Recent kernel/archive/prelink logs ==="
+            for f in $(find out/liuqin -path '*/logs/*.log' -type f 2>/dev/null | sort); do
+              if [ "$(basename "$f")" = "kernel-bootstrap.log" ]; then continue; fi
+              if grep -qiE "error:|Undefined symbols|FAILED|Traceback|fatal:|rejected" "$f" 2>/dev/null; then
+                echo "=== $f (tail) ==="
+                tail -n 60 "$f" || true
+              fi
+            done
+            BOOTLOG=$(find out/liuqin -name 'kernel-bootstrap.log' | head -1 || true)
+            if [ -n "$BOOTLOG" ] && ! find out/liuqin -name 'kernel.log' -type f | grep -q .; then
+              echo "=== kernel-bootstrap.log errors ==="
+              grep -niE "error:|fatal error|Error [0-9]|failed|undefined|not found|No such" "$BOOTLOG" | tail -n 50 || true
+            fi
+            exit 1
+          fi
+          LOG=$(find out/liuqin -name prelink.log | head -1 || true)
           if [ -n "$LOG" ]; then
             echo "== $LOG"
-            tail -n 20 "$LOG"
+            tail -n 20 "$LOG" || true
           fi
-          REPORT=$(find out/liuqin -path '*/kernel/kernel.json' | head -1)
+          REPORT=$(find out/liuqin -path '*/kernel/kernel.json' | head -1 || true)
           if [ -n "$REPORT" ]; then
             python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); s,m=d.get("stubbed",{}),d.get("missing",{}); print("mapping_complete:", d.get("mapping_complete"), "allow_missing:", d.get("allow_missing")); print("stubbed targets:", sum(len(v) for v in s.values()), "missing targets:", sum(len(v) for v in m.values()))' "$REPORT"
           fi
 
-      - name: Build UniXNU EFI package
-        id: package
-        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
-        working-directory: UniXNU
-        run: ./unixnu build package -D ../device
-
-      - name: Build liuqinPkg UEFI firmware (SILICIUM_UEFI.fd)
+      - name: Build EFI package & UEFI firmware
         id: firmware
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
         working-directory: UniXNU
-        run: ./unixnu build firmware -D ../device --uefi ../uefi-sheng
+        run: |
+          set -eo pipefail
+          # Same VfrCompile parallel-build guard as codemagic.yaml.
+          for vfr_mk in refer/edk2/BaseTools/Source/C/VfrCompile/GNUmakefile out/liuqin/*/*/tree/refer/edk2/BaseTools/Source/C/VfrCompile/GNUmakefile; do
+            if [ -f "$vfr_mk" ] && ! grep -q '^\.NOTPARALLEL:' "$vfr_mk"; then
+              printf '\n.NOTPARALLEL:\n' >> "$vfr_mk"
+            fi
+          done
+          ./unixnu build package -D ../device
+          ./unixnu build firmware -D ../device --uefi ../uefi-sheng
 
       - name: Build Turnip/Metal/AppSync runtime & payload.img
         id: payload
@@ -337,25 +370,41 @@ jobs:
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
-          EXTRA_ARGS=()
-          CACHE_DIR="build/liuqin-runtime-cache"
+          set -eo pipefail
+          CACHE_DIR="$UNIXNU_CACHE/runtime-nm5"
+          mkdir -p "$CACHE_DIR"
+          if [ ! -d "$CACHE_DIR/appsync-signer" ] && [ -d "$UNIXNU_CACHE/runtime-nm4/appsync-signer" ]; then
+            cp -R "$UNIXNU_CACHE/runtime-nm4/appsync-signer" "$CACHE_DIR/appsync-signer"
+          elif [ ! -d "$CACHE_DIR/appsync-signer" ] && [ -d "$UNIXNU_CACHE/runtime-nm3/appsync-signer" ]; then
+            cp -R "$UNIXNU_CACHE/runtime-nm3/appsync-signer" "$CACHE_DIR/appsync-signer"
+          elif [ ! -d "$CACHE_DIR/appsync-signer" ] && [ -d "$UNIXNU_CACHE/runtime-nm2/appsync-signer" ]; then
+            cp -R "$UNIXNU_CACHE/runtime-nm2/appsync-signer" "$CACHE_DIR/appsync-signer"
+          elif [ ! -d "$CACHE_DIR/appsync-signer" ] && [ -d "$UNIXNU_CACHE/runtime-nm1/appsync-signer" ]; then
+            cp -R "$UNIXNU_CACHE/runtime-nm1/appsync-signer" "$CACHE_DIR/appsync-signer"
+          elif [ ! -d "$CACHE_DIR/appsync-signer" ] && [ -d "$UNIXNU_CACHE/runtime-m54/appsync-signer" ]; then
+            cp -R "$UNIXNU_CACHE/runtime-m54/appsync-signer" "$CACHE_DIR/appsync-signer"
+          elif [ ! -d "$CACHE_DIR/appsync-signer" ] && [ -d "$UNIXNU_CACHE/runtime-m53/appsync-signer" ]; then
+            cp -R "$UNIXNU_CACHE/runtime-m53/appsync-signer" "$CACHE_DIR/appsync-signer"
+          fi
+          SEED_CACHE_DIR="$CACHE_DIR"
           TREE_DIR="out/liuqin/ipados-27.0.1-24A446/liuqin_ipados27/tree"
-          if [ -f "$CACHE_DIR/gpuaddon.bin" ] && [ -f "$CACHE_DIR/owner-trust.bundle" ]; then
-            echo "CACHE HIT: reusing prebuilt Turnip/Metal gpuaddon.bin & owner-trust.bundle (skipping 35 min Rust/Mesa compile)"
-            if [ -d "$CACHE_DIR/appsync-signer" ]; then
-              mkdir -p "$TREE_DIR/.cache"
-              rm -rf "$TREE_DIR/.cache/appsync-signer"
-              cp -R "$CACHE_DIR/appsync-signer" "$TREE_DIR/.cache/appsync-signer"
-            fi
+          if [ -d "$SEED_CACHE_DIR/appsync-signer" ]; then
+            mkdir -p "$TREE_DIR/.cache"
+            rm -rf "$TREE_DIR/.cache/appsync-signer"
+            cp -R "$SEED_CACHE_DIR/appsync-signer" "$TREE_DIR/.cache/appsync-signer"
+          fi
+          EXTRA_ARGS=()
+          if [ -f "$SEED_CACHE_DIR/gpuaddon.bin" ] && [ -f "$SEED_CACHE_DIR/owner-trust.bundle" ]; then
+            echo "CACHE HIT: reusing prebuilt Turnip/Metal gpuaddon.bin & owner-trust.bundle from $SEED_CACHE_DIR"
             AUDIO_DIR="build/liuqin-audio-hal"
             rm -rf "$AUDIO_DIR"
             python3 ../device/scripts/build-sheng-audio-hal.py "$AUDIO_DIR" arm64e-apple-ios27.0
-            python3 scripts/addon-add-dir.py "$CACHE_DIR/gpuaddon.bin" "$AUDIO_DIR/gpuaddon.bin" audio/ShengAudio.driver "$AUDIO_DIR/ShengAudio.driver"
+            python3 scripts/addon-add-dir.py "$SEED_CACHE_DIR/gpuaddon.bin" "$AUDIO_DIR/gpuaddon.bin" audio/ShengAudio.driver "$AUDIO_DIR/ShengAudio.driver"
             AUDIO_CDHASH=$(python3 -c 'import json; print(json.load(open("build/liuqin-audio-hal/trust.json"))["cdhash"])')
-            python3 scripts/trust-append-module.py "$CACHE_DIR/owner-trust.bundle" "$AUDIO_DIR/owner-trust.bundle" "$AUDIO_CDHASH"
+            python3 scripts/trust-append-module.py "$SEED_CACHE_DIR/owner-trust.bundle" "$AUDIO_DIR/owner-trust.bundle" "$AUDIO_CDHASH"
             EXTRA_ARGS+=(--gpu-addon "$AUDIO_DIR/gpuaddon.bin" --owner-trust-cache "$AUDIO_DIR/owner-trust.bundle")
           fi
-          if ! UNIXNU_ANISETTED_CACHE="$CACHE_DIR/anisetted-deps" \
+          if ! UNIXNU_ANISETTED_CACHE="$UNIXNU_CACHE/anisetted-deps" \
             ./unixnu build payload -D ../device --uefi ../uefi-sheng \
             --unique-chip-id "${UNIXNU_UNIQUE_CHIP_ID:-0x84750A0B0C0D0001}" \
             --data-ramdisk build/liuqin-data.dbr \
@@ -364,7 +413,7 @@ jobs:
             tail -n 150 out/liuqin/*/*/logs/runtime.log 2>/dev/null || true
             exit 1
           fi
-          if [ "${{ steps.runtime-cache.outputs.cache-hit }}" != "true" ]; then
+          if [ ! -f "$CACHE_DIR/gpuaddon.bin" ] || [ ! -f "$CACHE_DIR/owner-trust.bundle" ]; then
             RT_DIR="out/liuqin/ipados-27.0.1-24A446/liuqin_ipados27/runtime"
             mkdir -p "$CACHE_DIR"
             FINAL_ADDON=$(python3 -c "import json; print(json.load(open('$RT_DIR/generated.json'))['gpu_addon'])")
@@ -379,20 +428,17 @@ jobs:
           fi
 
       - name: Save Turnip/Metal/AppSync runtime cache
-        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.runtime-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
+        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.payload.outcome == 'success' && steps.runtime-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          path: |
-            UniXNU/build/liuqin-runtime-cache/gpuaddon.bin
-            UniXNU/build/liuqin-runtime-cache/owner-trust.bundle
-            UniXNU/build/liuqin-runtime-cache/appsync-signer
+          path: UniXNU/build/unixnu-cache/runtime-nm5
           key: liuqin-runtime-nm5-24A446-${{ hashFiles('device/patches/nativemetal/*.patch', 'device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch') }}
 
       - name: Save AppleAuthStore deps cache
-        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.aas-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
+        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.payload.outcome == 'success' && steps.aas-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          path: UniXNU/build/liuqin-runtime-cache/anisetted-deps
+          path: UniXNU/build/unixnu-cache/anisetted-deps
           key: liuqin-aas-deps-v1-${{ hashFiles('device/apple-auth-store/sapd/scripts/build-sapd.py', 'device/apple-auth-store/scripts/build-anisetted.py') }}
 
       - name: Build boot.img
@@ -400,10 +446,35 @@ jobs:
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
         working-directory: UniXNU
         run: |
+          set -eo pipefail
           ./unixnu bootimg -D ../device --uefi ../uefi-sheng \
             --dtb ../device/build/liuqin/liuqin.dtb
           ls -lh out/liuqin/*/*/boot/boot.img
           shasum -a 256 out/liuqin/*/*/boot/boot.img
+
+      - name: Collect artifacts & clean Apple inputs
+        if: always()
+        run: |
+          set -eo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/cm-artifacts"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR/logs"
+          cd "$GITHUB_WORKSPACE/UniXNU"
+          BOOT=$(find out/liuqin -path '*/boot/boot.img' | head -1 || true)
+          if [ -n "$BOOT" ]; then
+            cp "$BOOT" "$OUT_DIR/boot.img"
+            shasum -a 256 "$OUT_DIR/boot.img" | tee "$OUT_DIR/SHA256SUMS.txt"
+          else
+            echo "no boot.img found"
+          fi
+          for f in $(find out/liuqin -name 'payload.json' -o -name 'kernel.json' | sort); do
+            if [ -f "$f" ]; then cp "$f" "$OUT_DIR/"; fi
+          done
+          if [ -f build/liuqin-data.dbr.json ]; then cp build/liuqin-data.dbr.json "$OUT_DIR/"; fi
+          find out/liuqin -path '*/logs/*.log' -exec cp {} "$OUT_DIR/logs/" \; 2>/dev/null || true
+          if [ -f "$RUNNER_TEMP/status.json" ]; then cp "$RUNNER_TEMP/status.json" "$OUT_DIR/logs/status.json"; fi
+          ls -lh "$OUT_DIR" "$OUT_DIR/logs" || true
+          rm -rf out/ipsw out/feeds
 
       - name: Upload boot.img & kernel diagnostics
         if: always() && steps.bootimg.outcome == 'success'
@@ -411,10 +482,10 @@ jobs:
         with:
           name: liuqin-ipados27-bootimg
           path: |
-            UniXNU/out/liuqin/*/*/boot/boot.img
-            UniXNU/out/liuqin/*/*/payload/payload.json
-            UniXNU/out/liuqin/*/*/kernel/kernel.json
-            UniXNU/build/liuqin-data.dbr.json
+            cm-artifacts/boot.img
+            cm-artifacts/*.json
+            cm-artifacts/SHA256SUMS.txt
+            cm-artifacts/logs/*
           if-no-files-found: error
           retention-days: 7
 
@@ -435,15 +506,10 @@ jobs:
         with:
           name: liuqin-ipados27-logs
           path: |
-            ${{ runner.temp }}/status.json
-            UniXNU/out/liuqin/*/*/logs/*.log
-            UniXNU/out/liuqin/*/*/kernel/*.json
+            cm-artifacts/logs/*
+            cm-artifacts/*.json
           if-no-files-found: warn
           retention-days: 7
-
-      - name: Clean Apple inputs
-        if: always()
-        run: rm -rf UniXNU/out/ipsw UniXNU/out/feeds
 
       - name: Summary
         if: always()
@@ -451,13 +517,13 @@ jobs:
           {
             echo "## Xiaomi Pad 6 Pro (liuqin, SM8475) — iPadOS 27.0.1 (24A446, arm64e)"
             echo
+            echo "Pipeline ported from codemagic.yaml (Xcode 26.6, UniXNU 114d5fa7, runtime-nm5)."
+            echo
             echo "| Step | Result |"
             echo "| --- | --- |"
-            echo "| resolve & fetch | ${{ steps.status.outcome }} |"
-            echo "| liuqin.dtb | ${{ steps.dtb.outcome }} |"
-            echo "| kernel + MH_FILESET prelink | ${{ steps.kernel.outcome }} |"
-            echo "| UniXNU.efi package | ${{ steps.package.outcome }} |"
-            echo "| SILICIUM_UEFI.fd | ${{ steps.firmware.outcome }} |"
-            echo "| payload.img | ${{ steps.payload.outcome }} |"
+            echo "| resolve & fetch, Data seed, UUID bind | ${{ steps.status.outcome }} |"
+            echo "| liuqin.dtb + Wi-Fi + kernel + MH_FILESET prelink | ${{ steps.kernel.outcome }} |"
+            echo "| UniXNU.efi package + SILICIUM_UEFI.fd | ${{ steps.firmware.outcome }} |"
+            echo "| runtime + payload.img | ${{ steps.payload.outcome }} |"
             echo "| boot.img | ${{ steps.bootimg.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
