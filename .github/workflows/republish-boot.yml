@@ -45,10 +45,15 @@ jobs:
           test -n "$BOOT"
           cp "$BOOT" "${ASSET_NAME}.img"
           sha256sum "${ASSET_NAME}.img" > "${ASSET_NAME}.sha256"
+          EXTRA=()
+          for n in kernel payload; do
+            f=$(find artifact -name "${n}.json" | head -1)
+            if [ -n "$f" ]; then cp "$f" "${ASSET_NAME}.${n}.json"; EXTRA+=("${ASSET_NAME}.${n}.json"); fi
+          done
           if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
               --title "d97 UniXNU boot images (2bf0fcc)" \
               --notes "Boot images republished from GitHub Actions artifacts for local download."
           fi
           gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
-            "${ASSET_NAME}.img" "${ASSET_NAME}.sha256" --clobber
+            "${ASSET_NAME}.img" "${ASSET_NAME}.sha256" "${EXTRA[@]}" --clobber
