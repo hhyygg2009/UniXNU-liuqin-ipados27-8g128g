@@ -16,7 +16,7 @@ For full hardware inputs and technical records, see [porting.toml](porting.toml)
 | --- | --- | --- |
 | **UEFI & Standalone Boot** | Verified | `uefi-sheng` (`WaipioPkg`) + `SimpleFbDxe`, Android v4 `boot.img` (161 MiB, fits 192 MiB `boot_a`), boots on HyperOS without vendor DXE blobs |
 | **CPU & Deep Sleep** | Verified | 8-core SMP, `armcpu-edge=1` + `armcpu-self-ipi=1`, **`platform-sleep=1` M2/M3 deep sleep & wake verified on real hardware** |
-| **Storage (UFS 3.1)** | Verified | `ShengUfs` LUN 0, verified OS/SystemOS/App Cryptex + persistent APFS Data (`data-persist=2`; `board.toml` configured for **128 GB** SKU `first_lba = 2758144`, `last_lba = 30491642`, `data_gib = 80`) |
+| **Storage (UFS 3.1)** | Verified | `ShengUfs` LUN 0, verified OS/SystemOS/App Cryptex + persistent APFS Data (`data-persist=2`; `board.toml` configured for **128 GB** SKU `first_lba = 2758144`, `last_lba = 30491640`, `data_gib = 80`) |
 | **Display & Backlight** | Verified | 1800×2880 flicker-free GPU presentation (`dpu-scanout=0`, `fb-gpu=1`) + 120.00 Hz hardware VSync IRQ 115 (`dpu-vblank=1`) + KTZ8866 brightness slider & automatic wake backlight restore (opt-in `dpu-scanout=2` clears DPU 8.1 `SSPP_SRC_FORMAT` `ALPHA_ENABLE`) |
 | **GPU (Adreno 730)** | Verified | GMU 730.1 + ZAP + Turnip/Metal + 13-level GPU DCVS (`gpu-dcvs=1`) + **`ir3-debug=noaliastex` fixing screen mosaic/artifacts** |
 | **Touch & Buttons** | Verified | Novatek NT36532 dual-cascade multi-touch (`touch-fw=0` CSOT default / `touch-fw=1` Tianma) + PMIC power/volume buttons |
@@ -25,7 +25,7 @@ For full hardware inputs and technical records, see [porting.toml](porting.toml)
 | **Audio & Media Playback** | Verified | 4×CS35L41 quad speakers + WCD938x mic (`audio=5`) + `ShengAudio.driver` HAL + **`LiuqinAudioSession.dylib`** (clamps WebKit + third-party apps `preferredIOBufferDuration <= 1024/48000s` on 19.2 MHz timer); **Photos App video+audio & Safari web video+audio (e.g. Douyin) verified smooth** |
 | **Apple ID & App Store** | Integrated | Vendored `UniXNU-AppleAuthStore` (`libunixnu_apple_auth_store.dylib` + `unixnu-anisetted` + `apple-auth-store-inject.patch` + `csops-entitlements-teamid.patch`, `ios-auth-compat=1` / `ios-store-compat=1` default on) |
 | **Thermal, Battery & USB** | Verified | SM8475 TSENS thermal pressure + ADSP PMIC GLINK battery telemetry + DWC3 USB OTG (`usbmux` / `pymobiledevice3` live sideload & syslog) |
-| **Known Limitations (WIP)** | In Progress | OpenGL ES (`CAEAGLLayer`) video apps (e.g. VLC, Bilibili mobile) play audio with black video; Files app "Browse" tab crashes in `DesktopServicesPriv`; no hardware VPU2 video decode or ADSP gyro driver yet (use AssistiveTouch Rotate) |
+| **Known Limitations (WIP)** | In Progress | Settings category icons are partially blank (IconServices rendering on Adreno 730; the b97/b98 fixes only cover part of them); no accelerometer/gyroscope data yet because the SLPI sensors seed (`liuqin-sensors-fs.zsf1`) is absent from the repo/CI (`SLPI sensors seed: absent`), so auto-rotation is unavailable (use AssistiveTouch Rotate); OpenGL ES (`CAEAGLLayer`) video apps (e.g. VLC, Bilibili mobile) play audio with black video; Files app "Browse" tab crashes in `DesktopServicesPriv`; no hardware VPU2 video decode |
 
 ### Panel Vendor Note (`touch-fw`)
 
@@ -37,7 +37,7 @@ Using the wrong vendor firmware causes left/right half-screen touch inversion; s
 
 ### Building & Safe Testing
 
-1. Adjust `[userdata]` (`last_lba`), `data_gib` in `board.toml`, and `--gib` (plus Data seed cache key) in `.github/workflows/macos-build.yml` if your tablet is 256 GB (`last_lba = 61731834`, `data_gib = 200`) or 512 GB (`last_lba = 124212218`, `data_gib = 440`); default here is **8 GB + 128 GB (CSOT)**. Keep `kernel_args` under the 1024-byte UEFI limit and keep `ir3-debug=noaliastex`.
+1. Adjust `[userdata]` (`last_lba`), `data_gib` in `board.toml`, and `--gib` (plus Data seed cache key) in `.github/workflows/macos-build.yml` if your tablet is 256 GB (`last_lba = 61731834`, `data_gib = 200`) or 512 GB (`last_lba = 124212218`, `data_gib = 440`); default here is **8 GB + 128 GB (CSOT)**, measured `last_lba = 30491640`. Keep `kernel_args` under the **1000-byte payload limit** (`scripts/unixnu/payload.py`; DarwinBoot's buffer is 1024 bytes) and keep `ir3-debug=noaliastex`.
 2. **Test non-destructively in RAM first** (never overwrites any partition):
    ```bash
    fastboot --set-active=a
@@ -45,6 +45,8 @@ Using the wrong vendor firmware causes left/right half-screen touch inversion; s
    ```
 3. **Initialize persistent APFS Data once**: pass `data-reset=1` on the first boot, then boot normally with `data-persist=2`.
 4. **Standalone installation (optional)**: back up stock `boot_a` first and verify its SHA-256 before flashing `fastboot flash boot_a boot.img`.
+
+CI note: `.github/workflows/macos-build.yml` is a line-by-line port of `codemagic.yaml` (Xcode 26.6, UniXNU `114d5fa7`, `runtime-nm5`); keep the two in sync. Builds are not bit-identical across runners and may embed a different Data seed UUID — always check `liuqin-data.dbr.json` / `check_boot.py` before booting an image built elsewhere. See the [2027-01-02 d97 b98 bring-up & pitfalls report](reports/2027-01-02-d97-b98-bringup-and-pitfalls.md) for the full troubleshooting log.
 
 ### Developer Debugging Options (Opt-in)
 
@@ -63,7 +65,7 @@ Using the wrong vendor firmware causes left/right half-screen touch inversion; s
 | --- | --- | --- |
 | **UEFI 与独立启动** | 已验证 | `uefi-sheng` + Android v4 `boot.img`（161 MiB，可写入 192 MiB `boot_a`），HyperOS 底层直接启动 |
 | **CPU 与深度休眠** | 已验证 | 8 核 SMP，**`platform-sleep=1` M2/M3 深度休眠与亮屏唤醒真机通过** |
-| **UFS 3.1 存储** | 已验证 | `ShengUfs` + APFS 持久化数据卷（`data-persist=2`，默认配置为 **128 GB** 分区 `first_lba = 2758144`、`last_lba = 30491642`、`data_gib = 80`） |
+| **UFS 3.1 存储** | 已验证 | `ShengUfs` + APFS 持久化数据卷（`data-persist=2`，默认配置为 **128 GB** 分区 `first_lba = 2758144`、`last_lba = 30491640`、`data_gib = 80`） |
 | **屏幕与背光** | 已验证 | 1800×2880 GPU 合成显示（`dpu-scanout=0`，`fb-gpu=1`）+ 120.00 Hz 硬件 VSync IRQ 115（`dpu-vblank=1`）+ KTZ8866 亮度调节与唤醒自动恢复背光（可选 `dpu-scanout=2` 已清除 DPU 8.1 `SSPP_SRC_FORMAT` `ALPHA_ENABLE`） |
 | **GPU（Adreno 730）** | 已验证 | Turnip / Metal + 13 档 GPU DCVS + **`ir3-debug=noaliastex` 修复画面花屏/马赛克** |
 | **触控与按键** | 已验证 | NT36532 双级联触控（华星屏 `touch-fw=0` 默认 / 天马屏 `touch-fw=1`）+ 电源/音量实体键 |
@@ -72,7 +74,7 @@ Using the wrong vendor firmware causes left/right half-screen touch inversion; s
 | **音频与视频播放** | 已验证 | 四扬声器 + 板载麦克风（`audio=5`）+ `ShengAudio.driver` + **`LiuqinAudioSession.dylib`**（将 WebKit `preferredIOBufferDuration` 钳制在 `<= 1024/48000 s`，解决 19.2 MHz 定时器下 RT 超限卡死）；**照片 App 本地视频与 Safari 网页视频（如抖音）均已验证音画同步流畅播放** |
 | **Apple ID 与 App Store** | 已集成 | 已合入 `UniXNU-AppleAuthStore`（`libunixnu_apple_auth_store.dylib` + `unixnu-anisetted` + `apple-auth-store-inject.patch` + `csops-entitlements-teamid.patch`，`ios-auth-compat=1` / `ios-store-compat=1` 默认开启） |
 | **温控、电池与 USB** | 已验证 | SM8475 温控 + PMIC 电量读取 + USB OTG（支持 `usbmux` / `pymobiledevice3` 侧载 IPA 与实时抓日志） |
-| **已知待修复问题** | 进行中 | VLC / 哔哩哔哩客户端等 OpenGL ES (`CAEAGLLayer`) 视频播放有声音无画面（黑屏）；文件 App“浏览”页在 `DesktopServicesPriv` 闪退；暂未实现 VPU2 硬解与陀螺仪（可用辅助触控旋转屏幕） |
+| **已知待修复问题** | 进行中 | 设置里部分分类图标空白（Adreno 730 上 IconServices 渲染问题，b97/b98 只修了一部分）；`liuqin-sensors-fs.zsf1` SLPI 传感器 seed 未进仓库/CI（构建日志 `SLPI sensors seed: absent`），暂无加速度计/陀螺仪数据，自动旋转不可用（可用辅助触控旋转屏幕）；VLC / 哔哩哔哩客户端等 OpenGL ES (`CAEAGLLayer`) 视频播放有声音无画面（黑屏）；文件 App“浏览”页在 `DesktopServicesPriv` 闪退；暂未实现 VPU2 硬解 |
 
 ### 屏幕厂商说明（`touch-fw`）
 
@@ -89,8 +91,10 @@ Using the wrong vendor firmware causes left/right half-screen touch inversion; s
    fastboot --set-active=a
    fastboot boot boot.img
    ```
-2. **首次初始化 APFS 数据卷**：首次启动带 `data-reset=1`，完成后切回 `data-persist=2` 保留数据。
+2. **首次初始化 APFS 数据卷**：首次启动带 `data-reset=1`（会清空 Data），完成后切回 `data-persist=2` 保留数据。boot.img 内嵌的 Data seed UUID 必须与 userdata 当前 seed 一致；换构建器/缓存未命中时 UUID 可能变化（例如 Codemagic `7569C95D-…`、GitHub `E05A5B85-…`），不一致时首启才需要一次 `data-reset=1`，不要日常带 `data-reset=1`。
 3. **可选刷入 `boot_a` 实现脱离电脑独立启动**：务必先备份原厂 `boot_a` 并校验 SHA-256，再执行 `fastboot flash boot_a boot.img`。随时刷回备份的 `boot_a.img` 即可恢复 HyperOS。
+
+CI 说明：`.github/workflows/macos-build.yml` 已按 `codemagic.yaml` 逐段对齐（Xcode 26.6、UniXNU `114d5fa7`、`runtime-nm5`），两者需同步维护。不同构建机产物不是比特级可复现，Data seed UUID 也可能不同；跨构建器启动前请核对 `liuqin-data.dbr.json` / `check_boot.py`。完整过程与踩坑记录见 [2027-01-02 d97 b98 构建与调试记录](reports/2027-01-02-d97-b98-bringup-and-pitfalls.md)。
 
 ### 开发者调试选项（默认关闭，按需开启）
 
@@ -102,3 +106,4 @@ Using the wrong vendor firmware causes left/right half-screen touch inversion; s
 - [UniXNU Documentation](https://unixnu.com/)
 - [Device Porting Record (`porting.toml`)](porting.toml)
 - [Build 73 Verification Report](reports/build73-daily-driver.md)
+- [2027-01-02 d97 b98 Bring-up & Pitfalls Report](reports/2027-01-02-d97-b98-bringup-and-pitfalls.md)
