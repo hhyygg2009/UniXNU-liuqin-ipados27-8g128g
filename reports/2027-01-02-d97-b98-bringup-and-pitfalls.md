@@ -4,6 +4,8 @@
 分支：`doc97-next`
 基线：`document97/UniXNU-liuqin-ipados27` 最新 `5d35d16`（liuqin-b98）+ 本仓库的 CI 修复
 
+> **提交历史改写说明（2027-01-02）**：为修正提交归属，`doc97-next` 上原本使用 `hhyygg <hhyygg@users.noreply.github.com>`（GitHub 账号 `hhyygg`，不是 `hhyygg2009`）的 11 个提交，其作者/提交者已改写为 `hhyygg2009 <11332242+hhyygg2009@users.noreply.github.com>`；上游作者（menglilongxia / jcs66 / Document97）的提交保持不变。本文正文中的旧短哈希与 GitHub Actions run 的 `head_sha` 仍是改写前的值，对应关系：`ced8994`→`0ce7a2f`（workflow 对齐）、`0e6903e`→`ca80a66`（republish 诊断）、`9efe08c`→`a3e572b`（`last_lba=30491640`）、`f49ad79`→`f8cffe1`（本文档提交）；release tag `doc97-2bf0fcc` 指向的 `1ade2bd`→`18ca93c`（tag 名与 release 资产不变）。本地目录/文件名 `cm-0e6903e/`、`cm-9efe08c/`、`test-cm-0e6903e-*.img` 未改名。
+
 本文记录这次把 d97（document97 的 iPadOS 27 b98 线）在本机小米平板 6 Pro（`liuqin`，8GB + 128GB，CSOT 屏）上从“构建漂移/无法开机”推进到“能稳定进入 iPadOS 设置界面”的全过程、踩过的坑、验证证据和仍未解决的问题。所有结论都以本次实际构建日志、产物和真机 USB 调试为准。
 
 ## 0. 一句话结论
